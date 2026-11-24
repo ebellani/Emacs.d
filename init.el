@@ -89,6 +89,13 @@ accumulating.")
 ;;; https://github.com/raxod502/straight.el#getting-started
 (defvar bootstrap-version)
 (setq straight-repository-branch "develop")
+
+;; straight runs find(1) over every repo in straight/repos at startup.
+;; Here that is 214 repos / ~70k files.  Trade-off: edits made to a repo
+;; from OUTSIDE Emacs now need M-x straight-check-all or
+;; M-x straight-rebuild-package.
+(setq straight-check-for-modifications '(check-on-save find-when-checking))
+
 (let ((bootstrap-file
        (expand-file-name "straight/repos/straight.el/bootstrap.el" user-emacs-directory))
       (bootstrap-version 5))
