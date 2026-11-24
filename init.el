@@ -101,6 +101,21 @@ accumulating.")
       (eval-print-last-sexp)))
   (load bootstrap-file nil 'nomessage))
 
+;; MUST come before `straight-use-package-mode'.  bootstrap.el above has
+;; already enabled that mode, so the call below is a *re-toggle*: its
+;; teardown half queues a `with-eval-after-load use-package-core' hook
+;; that strips :straight out of `use-package-keywords', and its setup half
+;; queues one that puts it back.  While use-package is still unloaded both
+;; stay pending and the removal is the one that wins -- so every
+;; `:straight' below fails to parse with "Unrecognized keyword".
+;;
+;; This is also why M-x eval-buffer appears to fix it: on the second pass
+;; use-package-core is already loaded, so both hook bodies run inline and
+;; in order, and :straight survives.
+;;
+;; Loading use-package here makes that true on the first pass too.
+(require 'use-package)
+
 (straight-use-package-mode 1)
 
 (straight-use-package 'use-package)
@@ -1578,8 +1593,18 @@ hit C-a twice:"
 (use-package org-contacts
   ;; :after org
   :straight t
+  ;; This MUST be :init, not :config.  org-contacts reads
+  ;; `org-contacts-files' while loading, and when it is still nil it falls
+  ;; back to `org-agenda-files' -- which here is the directory
+  ;; ~/Projects/agenda/, i.e. personal.org (6.9 MB) + work.org (1.4 MB) +
+  ;; data-risk.org (707 KB).  Parsing ~9 MB of org to build the contacts
+  ;; database cost ~37 seconds of every startup, 83% of the total.  The
+  ;; file it actually wants is 8 KB.
+  ;; Symptom when this regresses: "[ERROR] Your custom variable
+  ;; `org-contacts-files' is nil. Revert to `org-agenda-files' now."
+  :init
+  (setq org-contacts-files (list (my/path :agenda "contacts.org")))
   :config
-  (setq org-contacts-files (list  (my/path :agenda "contacts.org")))
   (add-to-list 'org-capture-templates
                `("c" "Contacts" entry (file ,(my/path :agenda "contacts.org"))
                  ,(concat
