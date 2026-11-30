@@ -126,6 +126,26 @@ run_daemon_mode() {
   assert_eq "main-agenda readable" '(if (file-readable-p main-agenda) "y" "n")' '"y"'
   assert_eq "mu4e contact filter is a function" '(if (functionp mu4e-contact-process-function) "y" "n")' '"y"'
 
+  # The GUI-only branch in smartparens' :config,
+  #   (when (display-graphic-p) (setf (map-elt sp-paredit-bindings "M-[") ...))
+  # needs map.el loaded for the setf expander, and this config is
+  # interpreted, so it resolves at run time.  A frameless daemon skips the
+  # branch, so check its precondition and re-run the form under a local
+  # stub.  (Stubbing display-graphic-p *globally* and loading init is not
+  # an option: org-msg then calls color-values and dies with "Window
+  # system frame should be used", aborting the load.)
+  echo "--- GUI-only branch precondition"
+  assert_eq "map.el loaded (setf (map-elt ..)) expander" \
+    '(if (featurep (quote map)) "y" "n")' '"y"'
+  assert_eq "smartparens M-[ form evaluates" \
+    '(progn (require (quote cl-lib))
+            (cl-letf (((symbol-function (quote display-graphic-p)) (lambda (&rest _) t)))
+              (condition-case e
+                  (progn (when (display-graphic-p)
+                           (setf (map-elt sp-paredit-bindings "M-[") (function sp-wrap-square)))
+                         "ok")
+                (error (error-message-string e)))))' '"ok"'
+
   echo "--- deferral (informational, not asserted)"
   for f in org mu4e emms pdf-tools yasnippet merlin elfeed slack vterm ein proof-general; do
     printf '  %-14s loaded=%s\n' "$f" "$(ev "(featurep (quote $f))")"
@@ -183,10 +203,14 @@ echo "config under test: $ED   (branch: $(git -C "$ED" branch --show-current 2>/
 echo
 
 case "$MODE" in
-  daemon) run_daemon_mode ;;
-  gui)    run_gui_mode ;;
-  all)    run_daemon_mode; run_gui_mode ;;
-  *)      echo "usage: $0 [daemon|gui|all]"; exit 2 ;;
+  daemon|all) run_daemon_mode ;;
+  gui)
+    echo "gui mode was removed: globally overriding display-graphic-p makes"
+    echo "org-msg call color-values, which errors in batch and aborts the"
+    echo "load, so it tested nothing.  The GUI-only branch is covered from"
+    echo "inside the daemon instead -- see 'GUI-only branch precondition'."
+    exit 2 ;;
+  *) echo "usage: $0 [daemon|all]"; exit 2 ;;
 esac
 
 echo
