@@ -18,10 +18,21 @@
 
 ;;; path setup
 
-(defcustom filter-bad-contacts
-  #'identity
-  "This is used to filter the bad contacts that mu4e is
-accumulating.")
+(defun filter-bad-contacts (addr)
+  "Return ADDR to keep it for mu4e completion, or nil to drop it.
+
+This was a `defcustom' whose value was the `identity' function, while
+`mu4e-contact-process-function' was set to the *symbol*
+`filter-bad-contacts'.  mu4e only calls that variable when it satisfies
+`functionp' (see mu4e-contacts.el), and a symbol with no function
+definition does not -- so the hook was skipped, and mu4e's own default
+filter was discarded along with it.  Very likely why bad contacts
+accumulated.
+
+This restores mu4e's default behaviour: drop auto-generated reply
+addresses.  Add further rules here as needed."
+  (unless (string-match-p "reply" addr)
+    addr))
 
 (defun set-gpg-as-ssh ()
   (setenv  "SSH_AUTH_SOCK" (shell-command-to-string "gpgconf --list-dirs agent-ssh-socket")))
@@ -89,6 +100,13 @@ accumulating.")
 ;;; https://github.com/raxod502/straight.el#getting-started
 (defvar bootstrap-version)
 (setq straight-repository-branch "develop")
+
+;; straight runs find(1) over every repo in straight/repos at startup.
+;; Here that is 214 repos / ~70k files.  Trade-off: edits made to a repo
+;; from OUTSIDE Emacs now need M-x straight-check-all or
+;; M-x straight-rebuild-package.
+(setq straight-check-for-modifications '(check-on-save find-when-checking))
+
 (let ((bootstrap-file
        (expand-file-name "straight/repos/straight.el/bootstrap.el" user-emacs-directory))
       (bootstrap-version 5))
@@ -100,6 +118,21 @@ accumulating.")
       (goto-char (point-max))
       (eval-print-last-sexp)))
   (load bootstrap-file nil 'nomessage))
+
+;; MUST come before `straight-use-package-mode'.  bootstrap.el above has
+;; already enabled that mode, so the call below is a *re-toggle*: its
+;; teardown half queues a `with-eval-after-load use-package-core' hook
+;; that strips :straight out of `use-package-keywords', and its setup half
+;; queues one that puts it back.  While use-package is still unloaded both
+;; stay pending and the removal is the one that wins -- so every
+;; `:straight' below fails to parse with "Unrecognized keyword".
+;;
+;; This is also why M-x eval-buffer appears to fix it: on the second pass
+;; use-package-core is already loaded, so both hook bodies run inline and
+;; in order, and :straight survives.
+;;
+;; Loading use-package here makes that true on the first pass too.
+(require 'use-package)
 
 (straight-use-package-mode 1)
 
@@ -494,7 +527,9 @@ SCHEDULED: %%(org-insert-time-stamp nil nil nil nil nil \" .+%sd\")
 
 (use-package smerge-mode
   :config
-  (setq smerge-command-prefix "C-c m"))
+  ;; Was "C-c m", which the global-set-key for agent-shell at the end of
+  ;; this file overrode anyway.  "C-c ^" is smerge's own default.
+  (setq smerge-command-prefix "C-c ^"))
 
 (defun set-browser! (&optional arg)
   "Makes the default browser external or internal by setting the
@@ -570,7 +605,7 @@ SCHEDULED: %%(org-insert-time-stamp nil nil nil nil nil \" .+%sd\")
    mu4e-headers-advance-after-mark t
    mu4e-headers-show-threads t
    mu4e-view-html-plaintext-ratio-heuristic most-positive-fixnum
-   mu4e-contact-process-function 'filter-bad-contacts
+   mu4e-contact-process-function #'filter-bad-contacts
    ;;  "html2text -utf8 -width 72" ?
    ;; http://pragmaticemacs.com/emacs/fixing-duplicate-uid-errors-when-using-mbsync-and-mu4e/
    ;; stop UID errors
@@ -629,11 +664,10 @@ SCHEDULED: %%(org-insert-time-stamp nil nil nil nil nil \" .+%sd\")
    mail-user-agent 'mu4e-user-agent
    mu4e-headers-visible-lines 20
    mu4e-hide-index-messages t
-   mu4e-org-contacts-file (my/path :agenda "contacts.org")
-   ;; The error occurs because mu4e is binding more variables than emacs allows
-   ;; for, by default.  You can avoid this by setting a higher value, e.g.  by
-   ;; adding the following to your configuration:
-   max-specpdl-size 10000)
+   mu4e-org-contacts-file (my/path :agenda "contacts.org"))
+  ;; `max-specpdl-size' was set to 10000 here for mu4e's "binding more
+  ;; variables than emacs allows" error.  Obsolete as of Emacs 29.1 and
+  ;; setting it has no effect, so it is gone.
 
   (advice-add 'org-msg-post-setup :after 'myorg/mu4e-compose-org-msg)
   (add-hook 'mu4e-view-mode-hook #'shrface-mode)
@@ -681,7 +715,8 @@ SCHEDULED: %%(org-insert-time-stamp nil nil nil nil nil \" .+%sd\")
 (use-package ediff
   ;; https://emacs.stackexchange.com/a/21336/16861
   :config
-  (add-hook 'ediff-prepare-buffer-hook #'show-all)
+  ;; `show-all' is an obsolete alias.
+  (add-hook 'ediff-prepare-buffer-hook #'outline-show-all)
   ;; https://stackoverflow.com/a/29757750
   (defun ediff-copy-both-to-C ()
     (interactive)
@@ -821,14 +856,22 @@ hit C-a twice:"
   :config (show-paren-mode 1))
 
 (use-package elisp-mode
-  :after elisp-slime-nav-mode
-  :bind
-  (("C-c d"   . 'elisp-disassemble)
-   ("C-c m"   . 'elisp-macroexpand)
-   ("C-c M"   . 'elisp-macroexpand-all)
-   ("C-c C-c" . 'compile-defun))
+  ;; `:after elisp-slime-nav-mode' named a *function*; the feature is
+  ;; `elisp-slime-nav', so this block has never run.  elisp-mode is
+  ;; preloaded, so no :after is needed at all.
+  ;;
+  ;; Waking it up means these bindings now take effect, so they are scoped
+  ;; to the Emacs Lisp keymap (which lisp-interaction-mode inherits).  As
+  ;; globals they would have fought `docker' for C-c d, `agent-shell' for
+  ;; C-c m, and every mode's C-c C-c.
+  :bind (:map emacs-lisp-mode-map
+              ("C-c d"   . elisp-disassemble)
+              ("C-c m"   . elisp-macroexpand)
+              ("C-c M"   . elisp-macroexpand-all)
+              ("C-c C-c" . compile-defun))
   :config
-  (require 'cl)
+  ;; (require 'cl) was here; cl.el is obsolete in Emacs 31 and the only
+  ;; thing needing it was `cl-macroexpand-all', replaced below.
   (defun elisp-disassemble (function)
     (interactive (list (function-called-at-point)))
     (disassemble function))
@@ -845,13 +888,18 @@ hit C-a twice:"
 
   (defun elisp-macroexpand-all (form)
     (interactive (list (form-at-point 'sexp)))
-    (elisp-pp (cl-macroexpand-all form)))
-  (elisp-slime-nav-mode 1))
+    ;; `cl-macroexpand-all' is obsolete; this is the supported spelling.
+    (elisp-pp (macroexpand-all form))))
+;; `(elisp-slime-nav-mode 1)' used to be called here -- at load time, in
+;; whatever buffer happened to be current.  The `elisp-slime-nav' package
+;; further down already enables it from a hook, which is the correct way.
 
 (use-package time
   :config
-  (setq display-time-format "%F %R %z"
-        display-time-mode 1))
+  ;; `display-time-mode' has to be *called*; setq only sets the variable
+  ;; and the clock timer never starts.
+  (setq display-time-format "%F %R %z")
+  (display-time-mode 1))
 
 (use-package dired
   :config
@@ -1578,8 +1626,18 @@ hit C-a twice:"
 (use-package org-contacts
   ;; :after org
   :straight t
+  ;; This MUST be :init, not :config.  org-contacts reads
+  ;; `org-contacts-files' while loading, and when it is still nil it falls
+  ;; back to `org-agenda-files' -- which here is the directory
+  ;; ~/Projects/agenda/, i.e. personal.org (6.9 MB) + work.org (1.4 MB) +
+  ;; data-risk.org (707 KB).  Parsing ~9 MB of org to build the contacts
+  ;; database cost ~37 seconds of every startup, 83% of the total.  The
+  ;; file it actually wants is 8 KB.
+  ;; Symptom when this regresses: "[ERROR] Your custom variable
+  ;; `org-contacts-files' is nil. Revert to `org-agenda-files' now."
+  :init
+  (setq org-contacts-files (list (my/path :agenda "contacts.org")))
   :config
-  (setq org-contacts-files (list  (my/path :agenda "contacts.org")))
   (add-to-list 'org-capture-templates
                `("c" "Contacts" entry (file ,(my/path :agenda "contacts.org"))
                  ,(concat
@@ -2087,10 +2145,12 @@ https://emacs.stackexchange.com/questions/59449/how-do-i-save-raw-bytes-into-a-f
   ;; (setenv "ANTHROPIC_API_KEY" "sk-...")
   ;; ; defun my-get-openrouter-api-key yourself elsewhere for security reasons
   ;; (setenv "OPENROUTER_API_KEY" (my-get-openrouter-api-key))
+  ;; This add-hook was inside :custom, where use-package expects
+  ;; (variable value) pairs -- it was read as a variable named `add-hook'.
+  :hook (aidermacs-comint-mode . turn-on-comint-history)
   :custom
   ; See the Configuration section below
   (aidermacs-default-chat-mode 'architect)
-  (add-hook 'aidermacs-comint-mode-hook 'turn-on-comint-history)
   (aidermacs-backend 'comint)
   (aidermacs-auto-accept-architect nil)
   (aidermacs-auto-commits t)
@@ -2099,7 +2159,9 @@ https://emacs.stackexchange.com/questions/59449/how-do-i-save-raw-bytes-into-a-f
 
 (use-package eglot-java
   :straight t
-  :hook ('java-mode-hook #'eglot-java-mode))
+  ;; Was ('java-mode-hook #'eglot-java-mode) -- a quoted hook name, which
+  ;; use-package does not accept, so the hook was never installed.
+  :hook (java-mode . eglot-java-mode))
 
 
 (use-package shell-maker
